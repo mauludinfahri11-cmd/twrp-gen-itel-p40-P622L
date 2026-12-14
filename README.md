@@ -13,10 +13,19 @@ The generated image is `vendor_boot.img`; keep the stock `boot.img` in place.
 Run `./patch.sh` from that directory before building; it backs up each replaced
 source file to `original`. Run `./recovery.sh` to restore those originals.
 
-This image carries a stock vendor SELinux policy. The SPRD builder compiles
-`tools/patch_stock_sepolicy.c` and runs `tools/patch_stock_sepolicy.sh`
-automatically. For a local build, compile the C helper against static
-`libsepol`, set `SEPOLICY_PATCHER` to it, then run the shell helper; it rebuilds
-`recovery/root/sepolicy` from `prebuilt/sepolicy.stock` with `init` and
-`recovery` permissive.
+This image carries the stock vendor SELinux policy. The optional helper in
+`tools/` can rebuild it from `prebuilt/sepolicy.stock`; however, with host
+libsepol 3.5 the helper fails to serialize this policy (`Invalid permissive
+type`). The GitHub Actions workflow therefore retains the tracked
+`recovery/root/sepolicy` unchanged. `recovery/root/init.custom.rc` remains part
+of the recovery ramdisk.
 This device uses the SC27XX input vibrator overlay.
+
+## GitHub Actions build
+
+Run **Build TWRP 12.1 - itel P40 P662L** from the Actions tab with
+`workflow_dispatch`. The workflow syncs the `twrp-12.1` source, applies the
+decryption source overlay, and builds only `vendor_boot.img`. It verifies the
+vendor boot magic, header version, and 64 MiB size limit before uploading the
+image as an artifact. It does not flash any partition; keep the stock
+`boot.img` in place.

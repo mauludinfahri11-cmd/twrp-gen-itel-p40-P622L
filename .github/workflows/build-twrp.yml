@@ -1,0 +1,149 @@
+name: Build TWRP 12.1 - itel P40 P662L
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build vendor_boot.img
+    runs-on: ubuntu-22.04
+    timeout-minutes: 360
+
+    steps:
+      - name: Checkout device tree
+        uses: actions/checkout@v4
+
+      - name: Free disk space
+        run: |
+          df -h /
+          sudo rm -rf /usr/share/dotnet
+          sudo rm -rf /opt/ghc
+          sudo rm -rf /usr/local/share/boost
+          sudo apt-get clean
+          df -h /
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            git-core gnupg flex bison build-essential \
+            zip curl zlib1g-dev gcc-multilib g++-multilib \
+            libc6-dev-i386 libncurses5-dev lib32ncurses-dev \
+            x11proto-core-dev libx11-dev lib32z1-dev \
+            libgl1-mesa-dev libxml2-utils xsltproc unzip \
+            fontconfig python3 python-is-python3 \
+            libssl-dev libelf-dev bc rsync lz4
+
+      - name: Install repo tool
+        run: |
+          mkdir -p "$HOME/bin"
+          curl -fL https://storage.googleapis.com/git-repo-downloads/repo \
+            -o "$HOME/bin/repo"
+          chmod +x "$HOME/bin/repo"
+          echo "$HOME/bin" >> "$GITHUB_PATH"
+
+      - name: Initialize and sync TWRP 12.1 source
+        run: |
+          mkdir -p "$GITHUB_WORKSPACE/twrp"
+          cd "$GITHUB_WORKSPACE/twrp"
+          repo init --depth=1 \
+            -u https://github.com/minimal-manifest-twrp/platform_manifest_twrp_aosp.git \
+            -b twrp-12.1
+          repo sync -c -j2 --no-clone-bundle --no-tags
+          df -h /
+
+      - name: Add device tree and prepare overlays
+        run: |
+          TWRP="$GITHUB_WORKSPACE/twrp"
+          DEVICE="$TWRP/device/itel/P662L"
+
+          mkdir -p "$DEVICE"
+          rsync -a --exclude='.git/' --exclude='.github/' --exclude='/twrp/' \
+            "$GITHUB_WORKSPACE/" "$DEVICE/"
+
+          test -s "$DEVICE/BoardConfig.mk"
+          test -s "$DEVICE/prebuilt/dtb.img"
+          test -s "$DEVICE/prebuilt/sepolicy.stock"
+
+          TWRP_SOURCE="$TWRP" "$DEVICE/prebuilt/sourcecode/patch.sh"
+          TWRP_SOURCE="$TWRP" "$DEVICE/prebuilt/sourcecode/patch.sh" --check
+
+      - name: Verify lunch configuration
+        run: |
+          cd "$GITHUB_WORKSPACE/twrp"
+          source build/envsetup.sh
+          lunch twrp_P662L-eng
+
+          assert_build_var() {
+            actual="$(get_build_var "$1")"
+            if [ "$actual" != "$2" ]; then
+              echo "ERROR: $1 is '$actual'; expected '$2'." >&2
+              exit 1
+            fi
+          }
+
+          assert_build_var TARGET_DEVICE P662L
+          assert_build_var TARGET_NO_KERNEL true
+          assert_build_var TARGET_NO_RECOVERY true
+          assert_build_var BOARD_BOOT_HEADER_VERSION 4
+          assert_build_var BOARD_VENDOR_BOOTIMAGE_PARTITION_SIZE 67108864
+          assert_build_var BOARD_MOVE_RECOVERY_RESOURCES_TO_VENDOR_BOOT true
+          assert_build_var BOARD_INCLUDE_RECOVERY_RAMDISK_IN_VENDOR_BOOT true
+
+          DTB="$(get_build_var BOARD_PREBUILT_DTBIMAGE)"
+          test -s "$DTB"
+
+      - name: Build vendor_boot image
+        run: |
+          cd "$GITHUB_WORKSPACE/twrp"
+          mka -j2 vendorbootimage
+
+      - name: Verify vendor_boot image
+        run: |
+          IMAGE="$GITHUB_WORKSPACE/twrp/out/target/product/P662L/vendor_boot.img"
+          test -s "$IMAGE"
+          file "$IMAGE"
+          python3 - "$IMAGE" <<'PY'
+          import os
+          import struct
+          import sys
+
+          image = sys.argv[1]
+          size = os.path.getsize(image)
+          max_size = 67108864
+
+          if size > max_size:
+              raise SystemExit(
+                  f"vendor_boot.img is {size} bytes; maximum is {max_size}"
+              )
+
+          with open(image, "rb") as stream:
+              magic = stream.read(8)
+              version_data = stream.read(4)
+
+          if magic != b"VNDRBOOT":
+              raise SystemExit(
+                  f"Invalid vendor_boot image magic: {magic!r}"
+              )
+          if len(version_data) != 4:
+              raise SystemExit("Image is too short to contain its header version")
+
+          version = struct.unpack("<I", version_data)[0]
+          if version != 4:
+              raise SystemExit(
+                  f"vendor_boot header version is {version}; expected 4"
+              )
+
+          print(f"Verified vendor_boot v{version}: {size} / {max_size} bytes")
+          PY
+
+      - name: Upload vendor_boot artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: TWRP-12.1-P662L-vendor_boot
+          path: twrp/out/target/product/P662L/vendor_boot.img
+          if-no-files-found: error
+          retention-days: 7
