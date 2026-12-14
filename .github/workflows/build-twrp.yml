@@ -99,6 +99,9 @@ jobs:
       - name: Build vendor_boot image
         run: |
           cd "$GITHUB_WORKSPACE/twrp"
+          source build/envsetup.sh
+          lunch twrp_P662L-eng
+          type mka
           mka -j2 vendorbootimage
 
       - name: Verify vendor_boot image
