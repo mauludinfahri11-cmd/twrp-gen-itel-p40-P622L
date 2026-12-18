@@ -137,7 +137,7 @@ jobs:
 
       - name: Verify lunch configuration
         run: |
-          set -euo pipefail
+          set -eo pipefail
           cd "$TWRP_DIR"
           source build/envsetup.sh
           lunch "$PRODUCT"
@@ -167,7 +167,7 @@ jobs:
         env:
           JOBS: ${{ inputs.jobs }}
         run: |
-          set -euo pipefail
+          set -eo pipefail
           case "${JOBS:-2}" in ''|*[!0-9]*) echo "jobs harus angka" >&2; exit 1 ;; esac
           cd "$TWRP_DIR"
           source build/envsetup.sh
