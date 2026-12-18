@@ -7,12 +7,28 @@
 
 DEVICE_PATH := device/itel/P662L
 
+# =============================================================================
+# METODE vendor_boot (v4) - lihat tools/vendorboot/README.md
+#   * Platform ramdisk = ramdisk STOCK (prebuilt/vendor_ramdisk_stock.cpio.lz4,
+#     SHA-256 45ac3e9a...49ee5), dipertahankan byte-per-byte sebagai fragmen type 1.
+#   * Recovery ramdisk TWRP = fragmen type 2 bernama "recovery".
+#   * Build AOSP standar TIDAK bisa mengganti platform fragment dengan prebuilt
+#     (INTERNAL_VENDOR_RAMDISK_TARGET selalu dibuat dari vendor_ramdisk/), maka
+#     image akhir dirakit oleh tools/vendorboot/vendorboot.py pack (mkbootimg resmi).
+#     Keluaran `mka vendorbootimage` hanya dipakai sebagai SUMBER fragmen recovery.
+#   * Perangkat TIDAK punya partisi recovery; boot.img dan vbmeta tidak diubah.
+# =============================================================================
+
 # Generated from Android 12 stock properties.
 # Use this tree with the twrp-12.1 source branch.
 ALLOW_MISSING_DEPENDENCIES := true
 BUILD_BROKEN_ELF_PREBUILT_PRODUCT_COPY_FILES := true
 
 # Architecture
+# Kernel perangkat arm64, tetapi SELURUH userspace stock (104 ELF: init, recovery,
+# linker, libc, e2fsck, snapuserd, ...) adalah ELF32/ARM, ro.zygote=zygote32.
+# Karena itu userspace recovery TWRP harus ARM 32-bit (bukan arm64 + 2nd arm).
+# Hanya modul kernel (.ko) yang ELF64/AArch64. Divalidasi oleh vendorboot.py (R03).
 TARGET_ARCH := arm
 TARGET_USES_64_BIT_BINDER := true
 TARGET_ARCH_VARIANT := armv7-a-neon
@@ -36,6 +52,7 @@ TARGET_SCREEN_DENSITY := 320
 
 # vendor_boot header fields from the stock image. The kernel remains in boot.img.
 TARGET_NO_KERNEL := true
+# Tidak dipakai (TARGET_NO_KERNEL). Kernel sebenarnya arm64 dan tetap di boot.img.
 TARGET_KERNEL_ARCH := arm
 TARGET_PREBUILT_DTB := $(DEVICE_PATH)/prebuilt/dtb.img
 BOARD_PREBUILT_DTBIMAGE := $(TARGET_PREBUILT_DTB)
@@ -67,7 +84,7 @@ BOARD_MOVE_RECOVERY_RESOURCES_TO_VENDOR_BOOT := true
 # Partitions
 BOARD_FLASH_BLOCK_SIZE := 262144 # (BOARD_KERNEL_PAGESIZE * 64)
 BOARD_VENDOR_BOOTIMAGE_PARTITION_SIZE := 67108864
-BOARD_RECOVERYIMAGE_PARTITION_SIZE := 67108864
+# Perangkat TIDAK punya partisi recovery: BOARD_RECOVERYIMAGE_PARTITION_SIZE sengaja tidak diset.
 BOARD_HAS_LARGE_FILESYSTEM := true
 TARGET_USERIMAGES_USE_EXT4 := true
 TARGET_USERIMAGES_USE_F2FS := true
@@ -120,7 +137,7 @@ TARGET_RECOVERY_FSTAB := $(DEVICE_PATH)/recovery/root/system/etc/recovery.fstab
 # at /etc/additional.fstab, which otherwise restarts recovery before the GUI.
 TW_SKIP_ADDITIONAL_FSTAB := true
 BOARD_AVB_ENABLE := true
-BOARD_AVB_MAKE_VBMETA_IMAGE_ARGS += --flags 3
+# vbmeta TIDAK dibangun/diubah oleh tree ini (tanpa --flags 3). Lihat laporan validasi (A02).
 BOARD_AVB_VENDOR_BOOT_ROLLBACK_INDEX := 0
 BOARD_AVB_VENDOR_BOOT_ROLLBACK_INDEX_LOCATION := 0
 

@@ -1,14 +1,33 @@
-name: Build TWRP 12.1 - itel P40 P662L
+name: Build TWRP 12.1 - itel P40 P662L (vendor_boot v4, platform ramdisk stock)
+
+# Metode: platform ramdisk STOCK dipertahankan byte-per-byte (fragmen type 1) + recovery
+# ramdisk TWRP sebagai fragmen type 2. Build AOSP hanya menjadi SUMBER fragmen recovery;
+# image akhir dirakit oleh tools/vendorboot/vendorboot.py (mkbootimg + avbtool resmi) lalu
+# divalidasi terhadap vendor_boot stock. Workflow ini TIDAK pernah melakukan flashing.
+#
+# Layout repo yang didukung (terdeteksi otomatis):
+#   A) root repo = device tree          (repo twrp-gen-itel-p40-P622L)
+#   B) device/itel/P662L/ di dalam repo (repo twrp_device_itel_P662L)
 
 on:
   workflow_dispatch:
+    inputs:
+      jobs:
+        description: "Jumlah job paralel mka (default 2 = nilai yang sudah terbukti selesai)"
+        required: false
+        default: "2"
 
 permissions:
   contents: read
 
+env:
+  STOCK_RAMDISK_SHA256: 45ac3e9a279e8f0163e54e72e1b661e8c97c295818025a0e52fa353d56c49ee5
+  PRODUCT: twrp_P662L-eng
+  OUT_NAME: P662L
+
 jobs:
   build:
-    name: Build vendor_boot.img
+    name: Build + package + validate vendor_boot.img
     runs-on: ubuntu-22.04
     timeout-minutes: 360
 
@@ -16,17 +35,60 @@ jobs:
       - name: Checkout device tree
         uses: actions/checkout@v4
 
-      - name: Free disk space
+      # Gagal cepat (sebelum sync berjam-jam) bila ramdisk stock atau tooling tidak ada / tidak cocok.
+      - name: Preflight - stock ramdisk and packaging tools
         run: |
-          df -h /
-          sudo rm -rf /usr/share/dotnet
-          sudo rm -rf /opt/ghc
-          sudo rm -rf /usr/local/share/boost
-          sudo apt-get clean
-          df -h /
+          set -euo pipefail
+          if [ -f "$GITHUB_WORKSPACE/device/itel/P662L/BoardConfig.mk" ]; then
+            TREE_SRC="$GITHUB_WORKSPACE/device/itel/P662L"
+          else
+            TREE_SRC="$GITHUB_WORKSPACE"
+          fi
+          echo "TREE_SRC=$TREE_SRC" >> "$GITHUB_ENV"
+          echo "Layout device tree: $TREE_SRC"
+
+          test -s "$TREE_SRC/BoardConfig.mk"
+          test -s "$TREE_SRC/prebuilt/dtb.img"
+          test -s "$TREE_SRC/prebuilt/sepolicy.stock"
+          test -s "$TREE_SRC/tools/vendorboot/vendorboot.py"
+          test -s "$TREE_SRC/tools/vendorboot/stock_reference.json"
+
+          if [ ! -s "$TREE_SRC/prebuilt/vendor_ramdisk_stock.cpio.lz4" ]; then
+            echo "ERROR: prebuilt/vendor_ramdisk_stock.cpio.lz4 tidak ada di repo." >&2
+            echo "Commit file ramdisk platform stock (sumber: vendor_ramdisk00 dari vendor_boot_a stock)." >&2
+            exit 1
+          fi
+          actual="$(sha256sum "$TREE_SRC/prebuilt/vendor_ramdisk_stock.cpio.lz4" | cut -d' ' -f1)"
+          if [ "$actual" != "$STOCK_RAMDISK_SHA256" ]; then
+            echo "ERROR: SHA-256 ramdisk stock $actual != $STOCK_RAMDISK_SHA256" >&2
+            exit 1
+          fi
+          echo "OK ramdisk stock: $actual"
+
+          python3 - "$TREE_SRC" <<'PY'
+          import hashlib, json, os, sys
+          tree = sys.argv[1]
+          ref = json.load(open(tree + "/tools/vendorboot/stock_reference.json"))
+          got = hashlib.sha256(open(tree + "/recovery/root/system/etc/recovery.fstab", "rb").read()).hexdigest()
+          print("recovery.fstab sha256:", got)
+          if got != ref["recovery_fstab_sha256"]:
+              print("PERINGATAN: recovery.fstab di tree berbeda dari fstab stock (validator akan memberi WARN R07)")
+          if os.path.isdir(tree + "/recovery/root/first_stage_ramdisk"):
+              raise SystemExit("ERROR: recovery/root/first_stage_ramdisk ada di tree; hapus (disediakan ramdisk stock)")
+          PY
+
+      # /mnt (disk sementara runner, puluhan GB) dipakai agar tidak perlu menghapus paket sistem.
+      - name: Prepare build workspace on /mnt
+        run: |
+          set -euo pipefail
+          sudo mkdir -p /mnt/twrp
+          sudo chown "$(id -u):$(id -g)" /mnt/twrp
+          echo "TWRP_DIR=/mnt/twrp" >> "$GITHUB_ENV"
+          df -h / /mnt
 
       - name: Install build dependencies
         run: |
+          set -euo pipefail
           sudo apt-get update
           sudo apt-get install -y \
             git-core gnupg flex bison build-essential \
@@ -34,8 +96,10 @@ jobs:
             libc6-dev-i386 libncurses5-dev lib32ncurses-dev \
             x11proto-core-dev libx11-dev lib32z1-dev \
             libgl1-mesa-dev libxml2-utils xsltproc unzip \
-            fontconfig python3 python-is-python3 \
+            fontconfig python3 python3-pip python-is-python3 \
             libssl-dev libelf-dev bc rsync lz4
+          python3 -m pip install --user lz4
+          python3 -c "import lz4.block; print('python lz4 OK')"
 
       - name: Install repo tool
         run: |
@@ -47,35 +111,36 @@ jobs:
 
       - name: Initialize and sync TWRP 12.1 source
         run: |
-          mkdir -p "$GITHUB_WORKSPACE/twrp"
-          cd "$GITHUB_WORKSPACE/twrp"
+          set -euo pipefail
+          cd "$TWRP_DIR"
           repo init --depth=1 \
             -u https://github.com/minimal-manifest-twrp/platform_manifest_twrp_aosp.git \
             -b twrp-12.1
           repo sync -c -j2 --no-clone-bundle --no-tags
-          df -h /
+          df -h /mnt
 
       - name: Add device tree and prepare overlays
         run: |
-          TWRP="$GITHUB_WORKSPACE/twrp"
-          DEVICE="$TWRP/device/itel/P662L"
-
+          set -euo pipefail
+          DEVICE="$TWRP_DIR/device/itel/P662L"
           mkdir -p "$DEVICE"
-          rsync -a --exclude='.git/' --exclude='.github/' --exclude='/twrp/' \
-            "$GITHUB_WORKSPACE/" "$DEVICE/"
+          rsync -a --exclude='.git/' --exclude='.github/' --exclude='/artifact/' \
+            "$TREE_SRC/" "$DEVICE/"
 
           test -s "$DEVICE/BoardConfig.mk"
           test -s "$DEVICE/prebuilt/dtb.img"
           test -s "$DEVICE/prebuilt/sepolicy.stock"
+          test -s "$DEVICE/prebuilt/vendor_ramdisk_stock.cpio.lz4"
 
-          TWRP_SOURCE="$TWRP" "$DEVICE/prebuilt/sourcecode/patch.sh"
-          TWRP_SOURCE="$TWRP" "$DEVICE/prebuilt/sourcecode/patch.sh" --check
+          TWRP_SOURCE="$TWRP_DIR" "$DEVICE/prebuilt/sourcecode/patch.sh"
+          TWRP_SOURCE="$TWRP_DIR" "$DEVICE/prebuilt/sourcecode/patch.sh" --check
 
       - name: Verify lunch configuration
         run: |
-          cd "$GITHUB_WORKSPACE/twrp"
+          set -euo pipefail
+          cd "$TWRP_DIR"
           source build/envsetup.sh
-          lunch twrp_P662L-eng
+          lunch "$PRODUCT"
 
           assert_build_var() {
             actual="$(get_build_var "$1")"
@@ -86,6 +151,8 @@ jobs:
           }
 
           assert_build_var TARGET_DEVICE P662L
+          # Userspace stock 100% ELF32/ARM -> recovery harus ARM 32-bit
+          assert_build_var TARGET_ARCH arm
           assert_build_var TARGET_NO_KERNEL true
           assert_build_var TARGET_NO_RECOVERY true
           assert_build_var BOARD_BOOT_HEADER_VERSION 4
@@ -96,57 +163,115 @@ jobs:
           DTB="$(get_build_var BOARD_PREBUILT_DTBIMAGE)"
           test -s "$DTB"
 
-      - name: Build vendor_boot image
+      - name: Build vendor_boot image (sumber fragmen recovery)
+        env:
+          JOBS: ${{ inputs.jobs }}
         run: |
-          cd "$GITHUB_WORKSPACE/twrp"
+          set -euo pipefail
+          case "${JOBS:-2}" in ''|*[!0-9]*) echo "jobs harus angka" >&2; exit 1 ;; esac
+          cd "$TWRP_DIR"
           source build/envsetup.sh
-          lunch twrp_P662L-eng
+          lunch "$PRODUCT"
           type mka
-          mka -j2 vendorbootimage
+          mka -j"${JOBS:-2}" vendorbootimage
+          test -s "out/target/product/$OUT_NAME/vendor_boot.img"
+          ls -l "out/target/product/$OUT_NAME/vendor_boot.img"
 
-      - name: Verify vendor_boot image
+      - name: Package vendor_boot v4 (platform stock + recovery TWRP)
         run: |
-          IMAGE="$GITHUB_WORKSPACE/twrp/out/target/product/P662L/vendor_boot.img"
-          test -s "$IMAGE"
-          file "$IMAGE"
-          python3 - "$IMAGE" <<'PY'
-          import os
-          import struct
-          import sys
+          set -euo pipefail
+          DEVICE="$TWRP_DIR/device/itel/P662L"
+          BUILT="$TWRP_DIR/out/target/product/$OUT_NAME/vendor_boot.img"
 
-          image = sys.argv[1]
-          size = os.path.getsize(image)
-          max_size = 67108864
+          # Utamakan host tool hasil build (dipakai build AOSP itu sendiri), lalu skrip di source tree.
+          find_tool() { for c in "$@"; do if [ -f "$c" ]; then echo "$c"; return 0; fi; done; return 1; }
+          MKBOOTIMG="$(find_tool "$TWRP_DIR/out/host/linux-x86/bin/mkbootimg" \
+                                 "$TWRP_DIR/system/tools/mkbootimg/mkbootimg.py")"
+          AVBTOOL="$(find_tool "$TWRP_DIR/out/host/linux-x86/bin/avbtool" \
+                               "$TWRP_DIR/external/avb/avbtool.py" \
+                               "$TWRP_DIR/external/avb/avbtool")"
+          echo "mkbootimg: $MKBOOTIMG"
+          echo "avbtool:   $AVBTOOL"
 
-          if size > max_size:
-              raise SystemExit(
-                  f"vendor_boot.img is {size} bytes; maximum is {max_size}"
-              )
+          rm -rf "$GITHUB_WORKSPACE/artifact"
+          python3 "$DEVICE/tools/vendorboot/vendorboot.py" pack \
+            --reference "$DEVICE/tools/vendorboot/stock_reference.json" \
+            --stock-ramdisk "$DEVICE/prebuilt/vendor_ramdisk_stock.cpio.lz4" \
+            --dtb "$DEVICE/prebuilt/dtb.img" \
+            --built-image "$BUILT" \
+            --mkbootimg "$MKBOOTIMG" --avbtool "$AVBTOOL" \
+            --outdir "$GITHUB_WORKSPACE/artifact"
+          cp "$BUILT" "$GITHUB_WORKSPACE/artifact/build_output_vendor_boot.img.NOT_FOR_FLASHING"
 
-          with open(image, "rb") as stream:
-              magic = stream.read(8)
-              version_data = stream.read(4)
+      - name: Validate against stock (fails the job on any FAIL)
+        run: |
+          set -euo pipefail
+          DEVICE="$TWRP_DIR/device/itel/P662L"
+          A="$GITHUB_WORKSPACE/artifact"
+          V="$DEVICE/tools/vendorboot/vendorboot.py"
+          COMMON=(--reference "$DEVICE/tools/vendorboot/stock_reference.json"
+                  --stock-ramdisk "$DEVICE/prebuilt/vendor_ramdisk_stock.cpio.lz4"
+                  --dtb "$DEVICE/prebuilt/dtb.img")
 
-          if magic != b"VNDRBOOT":
-              raise SystemExit(
-                  f"Invalid vendor_boot image magic: {magic!r}"
-              )
-          if len(version_data) != 4:
-              raise SystemExit("Image is too short to contain its header version")
+          rc=0
+          python3 "$V" validate --image "$A/vendor_boot.img" --expect candidate "${COMMON[@]}" \
+            --built-image "$A/build_output_vendor_boot.img.NOT_FOR_FLASHING" \
+            --report-dir "$A/report_candidate" || rc=1
+          python3 "$V" validate --image "$A/diagnostic/vendor_boot_control_platform_only.img" --expect control "${COMMON[@]}" \
+            --report-dir "$A/diagnostic/report_control" || rc=1
 
-          version = struct.unpack("<I", version_data)[0]
-          if version != 4:
-              raise SystemExit(
-                  f"vendor_boot header version is {version}; expected 4"
-              )
+          {
+            echo "## vendor_boot P662L"
+            echo
+            echo "Validasi bersifat STRUKTURAL. PASS bukan bukti image akan boot."
+            echo
+            cat "$A/report_candidate/validation_report.md" || true
+          } >> "$GITHUB_STEP_SUMMARY"
+          exit $rc
 
-          print(f"Verified vendor_boot v{version}: {size} / {max_size} bytes")
-          PY
+      - name: Checksums
+        run: |
+          set -euo pipefail
+          cd "$GITHUB_WORKSPACE/artifact"
+          rm -f build_output_vendor_boot.img.NOT_FOR_FLASHING
+          sha256sum vendor_boot.img | tee vendor_boot.img.sha256
+          (cd diagnostic && sha256sum vendor_boot_control_platform_only.img | tee vendor_boot_control_platform_only.img.sha256)
 
-      - name: Upload vendor_boot artifact
+      # Image hanya diunggah bila SEMUA langkah sebelumnya (termasuk validasi) sukses.
+      - name: Upload vendor_boot artifact (candidate)
         uses: actions/upload-artifact@v4
         with:
           name: TWRP-12.1-P662L-vendor_boot
-          path: twrp/out/target/product/P662L/vendor_boot.img
+          path: |
+            artifact/vendor_boot.img
+            artifact/vendor_boot.img.sha256
+            artifact/report_candidate/validation_report.md
+            artifact/report_candidate/validation_report.json
+            artifact/pack_manifest.json
           if-no-files-found: error
-          retention-days: 7
+          retention-days: 14
+
+      - name: Upload diagnostic control image
+        uses: actions/upload-artifact@v4
+        with:
+          name: P662L-diagnostic-control-platform-only
+          path: |
+            artifact/diagnostic/vendor_boot_control_platform_only.img
+            artifact/diagnostic/vendor_boot_control_platform_only.img.sha256
+            artifact/diagnostic/report_control/validation_report.md
+            artifact/diagnostic/report_control/validation_report.json
+          if-no-files-found: error
+          retention-days: 14
+
+      # Laporan selalu tersedia, juga saat validasi gagal (tanpa image).
+      - name: Upload validation reports (always)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: P662L-validation-reports
+          path: |
+            artifact/report_candidate/
+            artifact/diagnostic/report_control/
+            artifact/pack_manifest.json
+          if-no-files-found: ignore
+          retention-days: 14

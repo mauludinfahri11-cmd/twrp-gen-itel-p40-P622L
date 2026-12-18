@@ -11,7 +11,9 @@ PRODUCT_USE_DYNAMIC_PARTITIONS := true
 PRODUCT_VIRTUAL_AB_OTA := true
 PRODUCT_SHIPPING_API_LEVEL := 31
 
-# Retain the factory payload required before dynamic partitions are mounted.
+# Hanya mengisi platform fragment ANTARA hasil build AOSP. Fragmen itu DIBUANG saat
+# packaging: platform fragment final adalah ramdisk stock (prebuilt/vendor_ramdisk_stock.cpio.lz4).
+# first_stage_ramdisk/** sengaja TIDAK ada di recovery/root (disediakan oleh ramdisk stock).
 SPRD_VENDOR_RAMDISK_FILES := \
     $(call find-copy-subdir-files,*,$(LOCAL_PATH)/recovery/root,vendor_ramdisk)
 

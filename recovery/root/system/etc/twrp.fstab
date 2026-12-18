@@ -1,3 +1,9 @@
+# Layout A/B terkonfirmasi (slot aktif _a). Perangkat TIDAK punya partisi recovery.
+#   boot_a=/dev/block/mmcblk0p40      boot_b=/dev/block/mmcblk0p41
+#   vendor_boot_a=/dev/block/mmcblk0p42  vendor_boot_b=/dev/block/mmcblk0p43
+#   vbmeta_a=/dev/block/mmcblk0p50    vbmeta_b=/dev/block/mmcblk0p51
+# Yang dipakai di bawah adalah nama by-name (bukan nomor mmcblk0pN); slotselect menambahkan _a/_b.
+# Nomor di atas hanya dokumentasi: verifikasi dengan `ls -l /dev/block/by-name | grep -E "boot|vbmeta"`.
 /spl                   emmc      /dev/block/mmcblk0boot0                  flags=display=spl;slotselect
 /spl_bk                emmc      /dev/block/mmcblk0boot1                  flags=display=spl_bk
 /uboot                 emmc      /dev/block/by-name/uboot                 flags=display=uboot;slotselect
@@ -38,4 +44,4 @@
 /mnt/vendor            ext4      /dev/block/by-name/prodnv                flags=display=vendor
 /storage/sdcard0       vfat      /dev/block/mmcblk1p1                     flags=display=sdcard0
 /miscdata              emmc      /dev/block/by-name/miscdata              flags=display=miscdata
-/vendor_boot         emmc      /dev/block/by-name/vendor_boot   flags=slotselect;backup=1;flashimg=1;display=Vendor Boot
+/vendor_boot           emmc      /dev/block/by-name/vendor_boot           flags=display="Vendor Boot";slotselect;backup=1;flashimg=1
